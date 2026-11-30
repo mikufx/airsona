@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AIRSONA — Touchless Air Canvas, Virtual Mouse &amp; Musical Intelligence</title>
+<meta name="description" content="Webcam-based AI app: draw in the air, control a virtual mouse and compose music with six hand gestures.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<!-- Tone.js (audio synthesis + scheduling). MediaPipe is loaded dynamically from app.js -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+</head>
+<body data-mode="canvas">
+
+<!-- SVG filters used for directional motion blur (scroll, tab slide) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <filter id="mbY" x="-2%" y="-12%" width="104%" height="124%" color-interpolation-filters="sRGB">
+      <feGaussianBlur id="mbYBlur" in="SourceGraphic" stdDeviation="0 0"/>
+    </filter>
+    <filter id="mbX" x="-25%" y="-25%" width="150%" height="150%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="5 0"/>
+    </filter>
+  </defs>
+</svg>
+
+<!-- ============================ SPLASH / MODEL LOADER ============================ -->
+<div class="splash" id="splash" data-state="loading" role="status" aria-live="polite">
+  <span class="blob b1"></span><span class="blob b2"></span>
+  <div class="splash-inner">
+    <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
+      <defs>
+        <linearGradient id="lg2" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#35d0ff"/><stop offset=".55" stop-color="#8b5cff"/><stop offset="1" stop-color="#ff5fd2"/>
+        </linearGradient>
+      </defs>
+      <rect x="2" y="2" width="44" height="44" rx="14" fill="url(#lg2)"/>
+      <path d="M11 31c4-13 8-13 13 0s9 13 13 0" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/>
+      <circle cx="24" cy="14.5" r="3" fill="#fff"/>
+    </svg>
+    <h2>AIRSONA</h2>
+    <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
+    <p id="splashMsg">Loading hand-tracking model…</p>
+    <div class="splash-acts" id="splashActs" hidden>
+      <button class="btn primary" id="splashRetry" type="button">↻ Retry</button>
+      <button class="btn ghost" id="splashSkip" type="button">Continue without waiting</button>
+    </div>
+  </div>
+</div>
+
+<div class="app">
+
+  <!-- ============================ TOP BAR ============================ -->
+  <header class="topbar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
+        <defs>
+          <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#35d0ff"/><stop offset=".55" stop-color="#8b5cff"/><stop offset="1" stop-color="#ff5fd2"/>
+          </linearGradient>
+        </defs>
+        <rect x="2" y="2" width="44" height="44" rx="14" fill="url(#lg)"/>
+        <path d="M11 31c4-13 8-13 13 0s9 13 13 0" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/>
+        <circle cx="24" cy="14.5" r="3" fill="#fff"/>
+      </svg>
+      <div>
+        <h1>AIRSONA</h1>
+        <p>Touchless canvas · mouse · music</p>
+      </div>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="Application modes">
+      <span class="tab-ind" id="tabInd" aria-hidden="true"></span>
+      <button class="tab active" role="tab" data-mode="canvas" aria-selected="true"><span>🎨</span> Air Canvas</button>
+      <button class="tab" role="tab" data-mode="mouse" aria-selected="false"><span>🖱️</span> Virtual Mouse</button>
+      <button class="tab" role="tab" data-mode="music" aria-selected="false"><span>🎹</span> Musical Canvas</button>
+      <button class="tab" role="tab" data-mode="games" aria-selected="false"><span>🎮</span> Games</button>
+    </nav>
+
+    <div class="pills">
+      <span class="pill" id="pCam"><i></i>Camera off</span>
+      <span class="pill" id="pHand"><i></i>No hand</span>
+      <span class="pill mono" id="pFps"><i></i>– fps</span>
+      <span class="pill" id="pAudio"><i></i>Audio idle</span>
+    </div>
+  </header>
+
+  <main class="layout">
+
+    <!-- ============================ STAGE COLUMN ============================ -->
+    <section class="stage-col">
+      <div class="stage" id="stage">
+        <video id="cam" playsinline muted></video>
+        <canvas id="artCanvas"></canvas>
+        <canvas id="fxCanvas"></canvas>
+
+        <div class="hud">
+          <span class="chip" id="hudA">✒️ Pen · Rose</span>
+          <span class="chip mono" id="hudB">♪ –</span>
+        </div>
+
+        <div class="overlay" id="startOverlay">
+          <div class="start-card">
+            <div class="start-emoji">🖐️</div>
+            <h2>Ready to conduct the air?</h2>
+            <p>AIRSONA tracks your hand with MediaPipe, directly in your browser. Nothing is uploaded — video never leaves your device.</p>
+            <ul class="tips">
+              <li>Sit 40–80&nbsp;cm from the camera with good, even lighting</li>
+              <li>Keep your hand fully in frame, palm facing the camera</li>
+              <li>Use headphones or speakers — music is generated live</li>
+            </ul>
+            <div class="start-actions">
+              <button class="btn primary big" id="startBtn">▶ Start camera &amp; audio</button>
+              <button class="btn ghost" id="demoBtn">Try mouse demo (no camera)</button>
+            </div>
+            <div class="dots sm" id="startDots" aria-hidden="true" hidden><i></i><i></i><i></i></div>
+            <p class="start-msg" id="startMsg" role="status"></p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Toolbar -->
+      <div class="toolbar">
+        <div data-show="canvas music"><div class="tb-group">
+          <button class="btn" id="tbUndo" title="Undo (Ctrl+Z)">↩ Undo</button>
+          <button class="btn" id="tbClear" title="Clear (C)">🧹 Clear</button>
+          <button class="btn" id="tbSave" title="Save PNG (S)">💾 Save PNG</button>
+          <button class="btn accent" id="tbCompose" title="Compose from artwork (Space)">🎵 Compose</button>
+        </div></div>
+        <div class="tb-group">
+          <button class="btn" id="tbCam" title="Show or hide the camera feed">👁 Camera view</button>
+          <button class="btn" id="tbFull" title="Full-screen camera (Esc to exit)">⛶ Full screen</button>
+          <label class="slider-inline" title="Camera feed opacity">
+            <span>Dim</span><input type="range" id="camOpacity" min="0" max="100" value="55">
+          </label>
+          <button class="btn ghost" id="tbStop" title="Stop camera">⏻ Stop</button>
+        </div>
+      </div>
+
+      <!-- Gesture guide -->
+      <section class="guide" aria-label="Gesture guide">
+        <h3>Gesture guide <small id="guideMode">Air Canvas</small></h3>
+        <div class="guide-grid" id="guide"></div>
+      </section>
+    </section>
+
+    <!-- ============================ SIDEBAR ============================ -->
+    <aside class="side">
+
+      <section class="card gcard">
+        <div class="gbig" id="gEmoji">👀</div>
+        <div class="gtext">
+          <div class="gname" id="gName">No hand detected</div>
+          <div class="gact" id="gAct">Show your hand to the camera</div>
+          <div class="meter"><i id="gMeter"></i></div>
+        </div>
+      </section>
+
+      <!-- Brush (canvas + music) -->
+      <section class="card" data-show="canvas music">
+        <h3>Colour <small>pinch a swatch on the stage</small></h3>
+        <div class="swatches" id="swatches"></div>
+        <h3 class="mt">Brush style <small>✌️ cycles</small></h3>
+        <div class="brushes" id="brushes"></div>
+        <label class="field"><span>Brush size <b id="sizeVal">8</b></span>
+          <input type="range" id="sizeRange" min="2" max="40" value="8"></label>
+        <label class="field"><span>Eraser size <b id="eraserVal">64</b></span>
+          <input type="range" id="eraserRange" min="24" max="140" value="64"></label>
+      </section>
+
+      <!-- Games (games tab) -->
+      <section class="card" data-show="games">
+        <h3>Game <small>pick one</small></h3>
+        <div class="game-pick" id="gamePick">
+          <button class="btn sel" type="button" data-game="brick">🧱 Brick Breaker</button>
+          <button class="btn" type="button" data-game="fruit">🍉 Fruit Ninja</button>
+          <button class="btn" type="button" data-game="run">🏃 Temple Run</button>
+          <button class="btn" type="button" data-game="ttt">❌ Tic-Tac-Toe</button>
+          <button class="btn" type="button" data-game="balloon">🎈 Balloon pop</button>
+        </div>
+        <p class="hint">Brick Breaker: move the paddle, pinch to launch. Fruit Ninja: swipe fast through the fruit and avoid 💣. Temple Run: move your hand left or right to change lanes, pinch to jump. Tic-Tac-Toe: point at a square and pinch to place your mark. Balloon pop: point your index finger at a balloon to pop it before it escapes.</p>
+      </section>
+
+      <!-- Music (music mode) -->
+      <section class="card" data-show="music">
+        <h3>Musical intelligence <small>colour → instrument · height → pitch</small></h3>
+        <div class="two">
+          <label class="field"><span>Scale</span><select id="scaleSel"></select></label>
+          <label class="field"><span>Key</span><select id="rootSel"></select></label>
+        </div>
+        <label class="field"><span>Tempo <b id="bpmVal">104</b> BPM</span>
+          <input type="range" id="bpmRange" min="60" max="180" value="104"></label>
+        <label class="field"><span>Volume <b id="volVal">80</b>%</span>
+          <input type="range" id="volRange" min="0" max="100" value="80"></label>
+        <div class="two">
+          <label class="switch"><input type="checkbox" id="accompChk" checked><span></span> Bass &amp; drums</label>
+          <label class="switch"><input type="checkbox" id="loopChk"><span></span> Loop</label>
+        </div>
+        <div class="legend" id="legend"></div>
+        <div class="btn-row">
+          <button class="btn primary" id="genBtn">🎵 Generate &amp; play</button>
+          <button class="btn" id="stopBtn">⏹ Stop</button>
+          <button class="btn" id="midiBtn">⬇ MIDI</button>
+        </div>
+        <div class="summary" id="compSummary">Draw something, then give a 👍 or press Generate.</div>
+      </section>
+
+      <!-- Hand angle (mouse mode) -->
+      <section class="card" data-show="mouse">
+        <h3>Hand angle <small>tilt compensation</small></h3>
+        <div class="angle">
+          <svg viewBox="0 0 120 120" class="dial" aria-hidden="true">
+            <circle cx="60" cy="60" r="52" class="dial-ring"/>
+            <line x1="60" y1="8" x2="60" y2="16" class="dial-tick"/>
+            <line id="angNeedle" x1="60" y1="60" x2="60" y2="18" class="needle"/>
+            <circle cx="60" cy="60" r="4" class="dial-hub"/>
+          </svg>
+          <div class="angle-read">
+            <div><span>Roll (side tilt)</span><b id="angRoll">—</b></div>
+            <div><span>Palm tilt to camera</span><b id="angTilt">—</b></div>
+          </div>
+        </div>
+        <label class="switch"><input type="checkbox" id="tiltChk" checked><span></span> Compensate hand roll</label>
+        <p class="hint">Tilting your hand sideways normally slides the cursor diagonally. With compensation on, the cursor follows your fingertip as if your hand were upright.</p>
+      </section>
+
+      <!-- Whole desktop -->
+      <section class="card" data-show="mouse">
+        <h3>Control your whole desktop</h3>
+        <p class="hint">A web page can't move your computer's pointer — browsers block that on purpose. To use AIRSONA on your entire desktop, run <b>airsona_desktop.py</b> from this folder. It uses the same gestures and moves the real system cursor. See the README for a 2-minute setup.</p>
+      </section>
+
+      <!-- Mouse (mouse mode) -->
+      <section class="card" data-show="mouse">
+        <h3>Cursor settings</h3>
+        <label class="field"><span>Reach <b id="reachVal">1.0×</b></span>
+          <input type="range" id="reachRange" min="80" max="180" value="100"></label>
+        <label class="field"><span>Scroll speed <b id="scrollVal">1.6×</b></span>
+          <input type="range" id="scrollRange" min="5" max="40" value="16"></label>
+        <label class="field"><span>Responsiveness <b id="respVal">55</b>%</span>
+          <input type="range" id="respRange" min="0" max="100" value="55"></label>
+        <label class="field"><span>Click sensitivity <b id="pinchVal">30</b></span>
+          <input type="range" id="pinchRange" min="20" max="45" value="30"></label>
+        <p class="hint">Responsiveness: low = steadier cursor, high = faster with less smoothing. Click sensitivity: higher = pinch registers from further apart. The dashed box on the camera view is your active area — move inside it to reach the whole screen.</p>
+      </section>
+
+      <section class="card" data-show="mouse">
+        <h3>Mouse Lab <small>practise every gesture</small></h3>
+        <div class="lab-grid" id="targetGrid"></div>
+        <div class="lab-row"><span>Score <b id="labScore">0</b></span><span>Accuracy <b id="labAcc">—</b></span><span>Best <b id="labBest">—</b></span></div>
+        <div class="rc-zone" id="rcZone">✌️ Right-click zone — show two fingers here</div>
+        <label class="field"><span>Slider <b id="labSliderVal">30</b></span>
+          <input type="range" id="labSlider" min="0" max="100" value="30"></label>
+        <label class="switch"><input type="checkbox" id="labToggle"><span></span> Toggle switch</label>
+        <div class="drag-area" id="dragArea"><div class="drag-chip" id="dragChip">Drag me</div></div>
+        <div class="scroll-box" id="scrollBox" tabindex="-1">
+          <p>✊ Make a fist over this box and move your hand up / down to scroll it.</p>
+          <p>Line 2 — AIRSONA virtual mouse</p><p>Line 3 — pinch = left click</p><p>Line 4 — ✌️ = right click</p>
+          <p>Line 5 — ✋ = pause cursor</p><p>Line 6 — ☝️ = move cursor</p><p>Line 7 — end of list</p>
+        </div>
+      </section>
+
+      <!-- Stats -->
+      <section class="card">
+        <h3>Live telemetry</h3>
+        <div class="stats">
+          <div><span>Strokes</span><b id="stStrokes">0</b></div>
+          <div><span>Notes played</span><b id="stNotes">0</b></div>
+          <div><span>Last shape</span><b id="stShape">—</b></div>
+          <div><span>Clicks L / R</span><b id="stClicks">0 / 0</b></div>
+          <div><span>Latency</span><b id="stLat">—</b></div>
+          <div><span>Backend</span><b id="stDelegate">—</b></div>
+        </div>
+      </section>
+
+      <p class="foot">Shortcuts: <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> modes · <kbd>Space</kbd> compose · <kbd>Z</kbd> undo · <kbd>C</kbd> clear · <kbd>B</kbd> brush · <kbd>S</kbd> save · <kbd>R</kbd> recalibrate distance</p>
+    </aside>
+  </main>
+</div>
+
+<div id="vcursor" aria-hidden="true"><div class="ring"></div></div>
+<div id="ctxmenu" role="menu" aria-hidden="true"></div>
+<div id="toasts" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
