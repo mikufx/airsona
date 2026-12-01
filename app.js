@@ -18,15 +18,6 @@ const MP_VERSION = '0.10.14';
 const MP_BUNDLE  = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}/vision_bundle.mjs`;
 const MP_WASM    = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}/wasm`;
 const MP_MODEL   = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
-/* Local copies (optional). If these files sit in the project folder, the app loads them and needs no internet. See README → Offline files. */
-const LOCAL = { bundle: './vendor/vision_bundle.mjs', wasm: './vendor/wasm', model: './models/hand_landmarker.task' };
-async function isFile(url) {
-  try {
-    const r = await fetch(url, { method: 'HEAD' });
-    const t = r.headers.get('content-type') || '';
-    return r.ok && !t.includes('text/html');        // a server that answers unknown paths with index.html is not a file
-  } catch (e) { return false; }
-}
 const PIANO_URL  = 'https://tonejs.github.io/audio/salamander/';
 
 const ART_W = 1280;           // internal canvas width (height follows camera aspect)
@@ -1864,40 +1855,43 @@ function refreshStatus() {
  * ------------------------------------------------------------------ */
 const Model = { state: 'idle', promise: null, error: null };
 const splash = $('splash');
-let splashT0 = performance.now(), splashSlowT = 0;
-function setSplash(state, msg) {
-  if (!splash) return;
+let splashSlowT = 0, entered = false, pendingState = 'loading', loadShownAt = 0;
+/* The welcome page stays up until the person presses Get started. The model downloads quietly behind it, and
+   setSplash() only remembers its latest state until then. */
+function applySplash(state) {
   splash.dataset.state = state;
-  if (msg) $('splashMsg').textContent = msg;
+  if (state !== 'ready' && !loadShownAt) loadShownAt = performance.now();
   $('splashActs').hidden = !(state === 'error' || state === 'slow');
   $('splashRetry').hidden = state !== 'error';
   $('splashSkip').textContent = state === 'error' ? 'Continue without camera' : 'Continue without waiting';
 }
+function setSplash(state, msg) {
+  if (!splash) return;
+  if (msg) $('splashMsg').textContent = msg;
+  pendingState = state;
+  if (entered) applySplash(state);
+}
+function enterApp() {
+  if (entered) return;
+  entered = true;
+  if (Model.state === 'ready') { dismissSplash(); return; }          // already loaded: straight into the app
+  applySplash(pendingState === 'ready' ? 'loading' : pendingState);
+}
 function dismissSplash() {
-  if (!splash || splash.classList.contains('out')) return;
-  const wait = Math.max(0, 1300 - (performance.now() - splashT0));      // always show the floating dots long enough to be seen
-  setTimeout(() => { splash.classList.add('out'); document.body.classList.add('ready'); placeTabInd(true); setTimeout(() => { splash.hidden = true; }, 900); }, wait);
+  if (!splash || !entered || splash.classList.contains('out')) return;
+  const wait = loadShownAt ? Math.max(0, 500 - (performance.now() - loadShownAt)) : 0;   // no flash if a loading screen was shown
+  setTimeout(() => { splash.classList.add('out'); document.body.classList.add('ready'); placeTabInd(true); setTimeout(() => { splash.hidden = true; }, 500); }, wait);
 }
 async function loadLandmarker() {
   if (landmarker) return;
-  const local = (await isFile(LOCAL.bundle)) && (await isFile(LOCAL.wasm + '/vision_wasm_internal.js')) && (await isFile(LOCAL.model));
-  try { await createLandmarker(local); }
-  catch (e) {
-    if (!local) throw e;
-    console.warn('Local model files failed, using the internet instead:', e);
-    await createLandmarker(false);
-  }
-}
-async function createLandmarker(local) {
-  const bundleUrl = local ? LOCAL.bundle : MP_BUNDLE, wasmUrl = local ? LOCAL.wasm : MP_WASM, modelUrl = local ? LOCAL.model : MP_MODEL;
-  const src = local ? 'local' : 'CDN';
-  setSplash('loading', local ? 'Loading the hand-tracking engine (local files)…' : 'Downloading the hand-tracking engine…');
-  Model.step = `engine file (${src})`;
-  const mod = await import(bundleUrl);
-  Model.step = `WebAssembly files (${src})`;
-  const fileset = await mod.FilesetResolver.forVisionTasks(wasmUrl);
+  setSplash('loading', 'Downloading the hand-tracking engine…');
+  Model.step = 'engine file';
+  const mod = await import(MP_BUNDLE);
+  Model.step = 'WebAssembly files';
+  const fileset = await mod.FilesetResolver.forVisionTasks(MP_WASM);
   setSplash('loading', 'Loading the hand model…');
-  Model.step = `hand model file (${src})`;
+  Model.step = 'hand model file';
+  const modelUrl = MP_MODEL;
   const opts = (delegate) => ({ baseOptions: { modelAssetPath: modelUrl, delegate }, runningMode: 'VIDEO', numHands: 1, minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.4, minTrackingConfidence: 0.35 });
   try { landmarker = await mod.HandLandmarker.createFromOptions(fileset, opts('GPU')); S.delegate = 'GPU'; }
   catch (e) { landmarker = await mod.HandLandmarker.createFromOptions(fileset, opts('CPU')); S.delegate = 'CPU'; }
@@ -1916,14 +1910,14 @@ function preloadModel() {
   Model.state = 'loading'; Model.error = null;
   setSplash('loading', 'Loading hand-tracking model…');
   clearTimeout(splashSlowT);
-  splashSlowT = setTimeout(() => { if (Model.state === 'loading') setSplash('slow', 'Still loading — the first visit downloads about 12 MB…'); }, 7000);
+  splashSlowT = setTimeout(() => { if (Model.state === 'loading') setSplash('slow', 'Still loading — the first visit downloads about 12 MB. Later visits are much faster.'); }, 7000);
   Model.promise = (async () => {
     try {
       await loadLandmarker(); setSplash('loading', 'Warming up the GPU…'); await warmUp();
       Model.state = 'ready'; clearTimeout(splashSlowT); setSplash('ready', 'Ready'); dismissSplash(); return true;
     } catch (e) {
       console.error(e); Model.state = 'error'; Model.error = e; clearTimeout(splashSlowT);
-      setSplash('error', 'Couldn’t load the hand-tracking model (' + (Model.step || 'startup') + ' failed: ' + (e && e.message ? e.message.slice(0, 120) : 'unknown error') + '). Check your internet connection or the local files in README → Offline files. The mouse demo still works without them.'); return false;
+      setSplash('error', 'Couldn’t load the hand-tracking model (' + (Model.step || 'startup') + ' failed: ' + (e && e.message ? e.message.slice(0, 120) : 'unknown error') + '). Check your internet connection and try again. You can still use the mouse demo to draw without the camera.'); return false;
     }
   })();
   return Model.promise;
@@ -2000,41 +1994,49 @@ function fitToVideo() {
   stage.style.aspectRatio = `${vw} / ${vh}`; stage.style.setProperty('--sr', (vw / vh).toFixed(4)); if (nh !== ART_H) resizeArt(nh);
 }
 async function startCamera() {
-  const btn = $('startBtn'); btn.disabled = true; $('startDots').hidden = false;
+  const btn = $('startBtn'); btn.disabled = true; btn.textContent = 'Starting…'; $('startDots').hidden = false;
   const audioP = Snd.init();                      // inside the click handler → unlocks audio
   try {
     if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1' && location.protocol !== 'file:') throw new Error('The camera needs https:// or http://localhost — see the README.');
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('This browser has no camera API. Use Chrome, Edge, Firefox or Safari.');
-    setStartMsg('Requesting camera permission…');
+    setStartMsg('Allow camera access in the browser prompt to continue…');
     const modelP = preloadModel();                // normally already finished
     // Ask for 60 fps when the camera can do it. 960×540 keeps the detector fast enough for a smooth frame rate.
-    stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 60 }, facingMode: 'user' }, audio: false });
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 60 }, facingMode: 'user' }, audio: false });
+    } catch (e) {
+      if (e && e.name === 'OverconstrainedError') stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });   // camera can't match the ideal settings
+      else throw e;
+    }
     video.srcObject = stream; await video.play();
     if (video.readyState < 1) await new Promise((r) => { video.onloadedmetadata = r; });
     fitToVideo();
-    if (Model.state !== 'ready') setStartMsg('Loading hand-tracking model…');
+    if (Model.state !== 'ready') setStartMsg('Camera is on. Finishing the hand-tracking download…');
     if (!(await modelP)) throw (Model.error || new Error('The hand-tracking model failed to load.'));
     S.camOn = true; S.demo = false; S.camSince = performance.now(); S.warnedFps = false; S.handRef = null; S.gain = 1; resetTracking(); applyCamView(); startFrameLoop();
     $('startOverlay').classList.add('hidden'); setStartMsg('');
-    toast('Hand tracking ready — show your hand ✋');
+    toast('Hand tracking ready. Hold your hand up to the camera ✋');
   } catch (err) {
     console.error(err);
     let msg = err && err.message ? err.message : String(err);
-    if (err && err.name === 'NotAllowedError') msg = 'Camera permission was denied. Allow camera access in the address bar and try again.';
-    else if (err && err.name === 'NotFoundError') msg = 'No camera found on this device.';
+    const nm = err && err.name;
+    if (nm === 'NotAllowedError' || nm === 'PermissionDeniedError') msg = 'Camera access was blocked. Click the camera icon in the address bar, allow access, then press Start again.';
+    else if (nm === 'NotFoundError' || nm === 'DevicesNotFoundError') msg = 'No camera found. Connect one and try again, or use the mouse demo.';
+    else if (nm === 'NotReadableError' || nm === 'TrackStartError') msg = 'The camera is in use by another app or tab. Close it and try again.';
+    else if (nm === 'SecurityError') msg = 'The browser blocked camera access on this page. Open the site over https:// or http://localhost.';
     else if (/import|fetch|network|Failed to load/i.test(msg)) msg += ' (Could not download MediaPipe — check your internet connection.)';
     setStartMsg(msg, true); stopStream();
   }
-  $('startDots').hidden = true; btn.disabled = false; await audioP;
+  $('startDots').hidden = true; btn.disabled = false; btn.textContent = '▶ Start camera & audio'; await audioP;
 }
 function stopStream() { if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; } video.srcObject = null; }
 function stopCamera() {
   frameToken++; stopStream(); S.camOn = false; handLost(); hideCursor(); applyCamView();
-  $('startOverlay').classList.remove('hidden'); setStartMsg('Camera stopped.');
+  $('startOverlay').classList.remove('hidden'); setStartMsg('Camera stopped. Press Start to turn it back on.');
 }
 function startDemo() {
   Snd.init(); S.demo = true; $('startOverlay').classList.add('hidden');
-  toast('Mouse demo: drag to draw · Shift+drag erases · click a colour · B changes brush', 4200);
+  toast(S.mode === 'canvas' || S.mode === 'music' ? 'Mouse demo: drag to draw · Shift+drag erases · click a colour · B changes brush' : 'Mouse demo only draws. Start the camera to use this mode.', 4200);
 }
 function applyCamView() { video.style.opacity = S.camOn && S.showCam ? S.camOpacity : 0; }
 function toggleCamView() { S.showCam = !S.showCam; applyCamView(); }
@@ -2050,9 +2052,9 @@ function setMode(m) {
   art.style.opacity = m === 'games' ? '0' : '';               // games draw over the camera, not over the artwork
   document.querySelectorAll('.tab').forEach((t) => { const on = t.dataset.mode === m; t.classList.toggle('active', on); t.setAttribute('aria-selected', String(on)); });
   placeTabInd(false); updateGuide();
-  if (m === 'mouse' && !S.camOn) toast('Virtual Mouse needs the camera — start it from the stage.');
+  if ((m === 'mouse' || m === 'games') && !S.camOn) toast(m === 'games' ? 'Games need the camera. Press Start on the stage.' : 'Virtual Mouse needs the camera. Press Start on the stage.');
   if (m === 'music') toast('Musical Canvas — height = pitch, colour = instrument, left→right = time');
-  if (m === 'mouse') toast('Virtual Mouse — ☝️ move · 🤏 click · ✌️ right-click');
+  if (m === 'mouse' && S.camOn) toast('Virtual Mouse (this page only): ☝️ move · 🤏 click · ✌️ right-click');
 }
 function updateGuide() {
   $('guideMode').textContent = MODE_NAMES[S.mode];
@@ -2084,7 +2086,7 @@ function buildUI() {
   document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => setMode(t.dataset.mode)));
   // sliders & toggles
   const bind = (id, fn) => $(id).addEventListener('input', (e) => fn(e.target));
-  document.getElementById('tbFull')?.addEventListener('click', toggleFull);
+  if (stage.requestFullscreen) document.getElementById('tbFull')?.addEventListener('click', toggleFull); else document.getElementById('tbFull')?.remove();
   bind('sizeRange', (e) => { S.brushSize = +e.value; $('sizeVal').textContent = e.value; });
   bind('eraserRange', (e) => { S.eraserSize = +e.value; $('eraserVal').textContent = e.value; });
   bind('bpmRange', (e) => { S.bpm = +e.value; $('bpmVal').textContent = e.value; });
@@ -2094,6 +2096,7 @@ function buildUI() {
   bind('camOpacity', (e) => { S.camOpacity = +e.value / 100; applyCamView(); });
   bind('respRange', (e) => { S.responsiveness = +e.value / 100; $('respVal').textContent = e.value; tuneFilters(); });
   bind('pinchRange', (e) => { S.pinchEnter = +e.value / 100; $('pinchVal').textContent = e.value; });
+  $('getStarted').addEventListener('click', enterApp);
   $('splashRetry').addEventListener('click', () => preloadModel()); $('splashSkip').addEventListener('click', dismissSplash);
   $('scaleSel').addEventListener('change', (e) => { S.scale = e.target.value; });
   $('rootSel').addEventListener('change', (e) => { S.root = +e.target.value; });
@@ -2131,9 +2134,8 @@ function buildUI() {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
     if (k === 'escape') closeMenu();
-    else if (k === '1') setMode('canvas'); else if (k === '2') setMode('mouse'); else if (k === '3') setMode('music');
+    else if (k === '1') setMode('canvas'); else if (k === '2') setMode('mouse'); else if (k === '3') setMode('music'); else if (k === '4') setMode('games');
     else if (k === 'c') clearArt(); else if (k === 's') saveArt(); else if (k === 'b') cycleBrush();
-    else if (k === 'd') { const el = $('dbg'); if (el) el.style.display = el.style.display === 'block' ? 'none' : 'block'; }
     else if (k === 'r') { S.handRef = null; toast('Distance re-calibrated — hold your hand where you will use it'); }
     else if (k === ' ' && tag !== 'button') { e.preventDefault(); if (S.mode === 'games') GM.kbLaunch = true; else toggleMusic(); }
   });
@@ -2153,64 +2155,15 @@ function loop(now) {
 }
 
 /* ------------------------------------------------------------------ *
- * 22. MOTION — inertial scrolling, scroll motion blur, press feedback, sliding tab indicator
+ * 22. MOTION — press feedback and the sliding tab indicator
  * ------------------------------------------------------------------ */
-const Motion = (() => {
-  const reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let target = 0, cur = 0, animating = false, last = 0, lastY = 0, vel = 0, shown = -1;
-  const blurEl = $('mbYBlur'), maxY = () => Math.max(0, document.documentElement.scrollHeight - innerHeight);
-  function innerCanScroll(el, dy) {                       // let nested scroll boxes / dropdowns keep native scrolling
-    while (el && el !== document.body && el !== document.documentElement) {
-      const cs = getComputedStyle(el);
-      if (/(auto|scroll)/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 1) {
-        const top = el.scrollTop <= 0, bot = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
-        if ((dy < 0 && !top) || (dy > 0 && !bot)) return true;
-      }
-      el = el.parentElement;
-    }
-    return false;
-  }
-  function onWheel(e) {
-    if (e.ctrlKey || e.defaultPrevented || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-    let dy = e.deltaY; if (e.deltaMode === 1) dy *= 32; else if (e.deltaMode === 2) dy *= innerHeight;
-    if (maxY() <= 0 || innerCanScroll(e.target, dy)) return;
-    e.preventDefault();
-    if (!animating) cur = target = window.scrollY;
-    target = clamp(target + dy, 0, maxY()); animating = true;
-  }
-  function tick(now) {
-    requestAnimationFrame(tick);
-    const dt = Math.min(0.05, Math.max(0.001, (now - (last || now)) / 1000)); last = now;
-    if (animating) {                                      // exponential ease toward the wheel target (frame-rate independent)
-      cur += (target - cur) * (1 - Math.exp(-dt / 0.085));
-      if (Math.abs(target - cur) < 0.4) { cur = target; animating = false; }
-      window.scrollTo(0, cur);
-    }
-    const y = window.scrollY, v = (y - lastY) / dt; lastY = y;
-    vel += (v - vel) * (1 - Math.exp(-dt / 0.05));
-    const b = clamp(Math.abs(vel) / 420, 0, 3.2);        // vertical blur radius in px, proportional to scroll speed
-    const on = b > 0.35;
-    if (on !== document.body.classList.contains('mb')) document.body.classList.toggle('mb', on);
-    if (on && blurEl && Math.abs(b - shown) > 0.06) { shown = b; blurEl.setAttribute('stdDeviation', '0 ' + b.toFixed(2)); }
-  }
-  function init() {
-    if (reduce || typeof window.addEventListener !== 'function') return;
-    target = cur = lastY = window.scrollY || 0;
-    window.addEventListener('wheel', onWheel, { passive: false });
-    window.addEventListener('scroll', () => { if (!animating) cur = target = window.scrollY; }, { passive: true });
-    requestAnimationFrame(tick);
-  }
-  return { init };
-})();
-
 function placeTabInd(instant) {
   const act = document.querySelector('.tab.active'), ind = $('tabInd'); if (!act || !ind || !ind.style) return;
   if (instant) ind.style.transition = 'none';
   ind.style.width = act.offsetWidth + 'px'; ind.style.transform = `translateX(${act.offsetLeft}px)`;
   if (instant) { void ind.offsetWidth; ind.style.transition = ''; }
-  else { ind.classList.add('moving'); clearTimeout(placeTabInd.t); placeTabInd.t = setTimeout(() => ind.classList.remove('moving'), 430); }
-}
-/* squash + blur on every press — also fires for clicks made by the virtual mouse, because those dispatch real pointer events */
+  }
+/* small squash on every press — also fires for clicks made by the virtual mouse, because those dispatch real pointer events */
 document.addEventListener('pointerdown', (e) => {
   const t = e.target && e.target.closest ? e.target.closest('.btn,.tab,.swatch,.brush,.target,#ctxmenu button') : null;
   if (!t) return; t.classList.remove('pressed'); void t.offsetWidth; t.classList.add('pressed');
@@ -2220,12 +2173,11 @@ if (typeof window.addEventListener === 'function') window.addEventListener('resi
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => placeTabInd(true));
 
 /* boot */
-buildUI(); tuneFilters(); Motion.init(); placeTabInd(true);
+buildUI(); tuneFilters(); placeTabInd(true);
 requestAnimationFrame(loop);
 setInterval(refreshStatus, 500);
 if (location.protocol !== 'https:' && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname) && location.protocol !== 'file:') setStartMsg('Heads-up: browsers only allow the camera on https:// or http://localhost.', true);
 preloadModel();                                  // start downloading + warming the model immediately
-setTimeout(dismissSplash, 25000);                // never trap the user behind the splash
 
 // Debug hooks for the console / automated tests (feed() injects a hand frame exactly like the camera would)
 window.AIRSONA = {

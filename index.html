@@ -3,31 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>AIRSONA — Touchless Air Canvas, Virtual Mouse &amp; Musical Intelligence</title>
-<meta name="description" content="Webcam-based AI app: draw in the air, control a virtual mouse and compose music with six hand gestures.">
+<title>AIRSONA — Draw, play and make music with your hand</title>
+<meta name="description" content="Touchless web app: draw in the air, control a virtual mouse, turn drawings into music and play games with hand gestures. Runs in your browser; video never leaves your device.">
+<meta name="theme-color" content="#050813">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 48 48%27%3E%3Cdefs%3E%3ClinearGradient id=%27g%27 x1=%270%27 y1=%270%27 x2=%271%27 y2=%271%27%3E%3Cstop offset=%270%27 stop-color=%27%2335d0ff%27/%3E%3Cstop offset=%27.55%27 stop-color=%27%238b5cff%27/%3E%3Cstop offset=%271%27 stop-color=%27%23ff5fd2%27/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x=%272%27 y=%272%27 width=%2744%27 height=%2744%27 rx=%2714%27 fill=%27url(%23g)%27/%3E%3Cpath d=%27M11 31c4-13 8-13 13 0s9 13 13 0%27 fill=%27none%27 stroke=%27%23fff%27 stroke-width=%273.2%27 stroke-linecap=%27round%27/%3E%3Ccircle cx=%2724%27 cy=%2714.5%27 r=%273%27 fill=%27%23fff%27/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 <!-- Tone.js (audio synthesis + scheduling). MediaPipe is loaded dynamically from app.js -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js" defer></script>
 </head>
 <body data-mode="canvas">
 
-<!-- SVG filters used for directional motion blur (scroll, tab slide) -->
-<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
-  <defs>
-    <filter id="mbY" x="-2%" y="-12%" width="104%" height="124%" color-interpolation-filters="sRGB">
-      <feGaussianBlur id="mbYBlur" in="SourceGraphic" stdDeviation="0 0"/>
-    </filter>
-    <filter id="mbX" x="-25%" y="-25%" width="150%" height="150%" color-interpolation-filters="sRGB">
-      <feGaussianBlur in="SourceGraphic" stdDeviation="5 0"/>
-    </filter>
-  </defs>
-</svg>
-
 <!-- ============================ SPLASH / MODEL LOADER ============================ -->
-<div class="splash" id="splash" data-state="loading" role="status" aria-live="polite">
+<div class="splash" id="splash" data-state="welcome">
   <span class="blob b1"></span><span class="blob b2"></span>
   <div class="splash-inner">
     <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
@@ -41,8 +31,13 @@
       <circle cx="24" cy="14.5" r="3" fill="#fff"/>
     </svg>
     <h2>AIRSONA</h2>
+    <p class="tagline" id="splashTag">Draw, play and make music with your hand.</p>
+    <div class="gs" id="gsWrap">
+      <button class="btn primary big gs-btn" id="getStarted" type="button" autofocus>Get started</button>
+      <small>Runs in your browser. Your video never leaves your device.</small>
+    </div>
     <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
-    <p id="splashMsg">Loading hand-tracking model…</p>
+    <p id="splashMsg" role="status" aria-live="polite">Loading hand-tracking model…</p>
     <div class="splash-acts" id="splashActs" hidden>
       <button class="btn primary" id="splashRetry" type="button">↻ Retry</button>
       <button class="btn ghost" id="splashSkip" type="button">Continue without waiting</button>
@@ -104,16 +99,16 @@
         <div class="overlay" id="startOverlay">
           <div class="start-card">
             <div class="start-emoji">🖐️</div>
-            <h2>Ready to conduct the air?</h2>
-            <p>AIRSONA tracks your hand with MediaPipe, directly in your browser. Nothing is uploaded — video never leaves your device.</p>
+            <h2>Draw, play and make music with your hand</h2>
+            <p>AIRSONA tracks your hand with your webcam, right in your browser. Nothing is uploaded: video never leaves your device.</p>
             <ul class="tips">
-              <li>Sit 40–80&nbsp;cm from the camera with good, even lighting</li>
-              <li>Keep your hand fully in frame, palm facing the camera</li>
-              <li>Use headphones or speakers — music is generated live</li>
+              <li>Press Start, then allow camera access when your browser asks</li>
+              <li>Hold one hand 40–80&nbsp;cm from the camera, palm facing it, in even light</li>
+              <li>Turn your sound on. Music is generated live</li>
             </ul>
             <div class="start-actions">
               <button class="btn primary big" id="startBtn">▶ Start camera &amp; audio</button>
-              <button class="btn ghost" id="demoBtn">Try mouse demo (no camera)</button>
+              <button class="btn ghost" id="demoBtn">Try the drawing demo (no camera)</button>
             </div>
             <div class="dots sm" id="startDots" aria-hidden="true" hidden><i></i><i></i><i></i></div>
             <p class="start-msg" id="startMsg" role="status"></p>
@@ -226,15 +221,9 @@
         <p class="hint">Tilting your hand sideways normally slides the cursor diagonally. With compensation on, the cursor follows your fingertip as if your hand were upright.</p>
       </section>
 
-      <!-- Whole desktop -->
-      <section class="card" data-show="mouse">
-        <h3>Control your whole desktop</h3>
-        <p class="hint">A web page can't move your computer's pointer — browsers block that on purpose. To use AIRSONA on your entire desktop, run <b>airsona_desktop.py</b> from this folder. It uses the same gestures and moves the real system cursor. See the README for a 2-minute setup.</p>
-      </section>
-
       <!-- Mouse (mouse mode) -->
       <section class="card" data-show="mouse">
-        <h3>Cursor settings</h3>
+        <h3>Cursor settings <small>controls this page only</small></h3>
         <label class="field"><span>Reach <b id="reachVal">1.0×</b></span>
           <input type="range" id="reachRange" min="80" max="180" value="100"></label>
         <label class="field"><span>Scroll speed <b id="scrollVal">1.6×</b></span>
@@ -243,7 +232,7 @@
           <input type="range" id="respRange" min="0" max="100" value="55"></label>
         <label class="field"><span>Click sensitivity <b id="pinchVal">30</b></span>
           <input type="range" id="pinchRange" min="20" max="45" value="30"></label>
-        <p class="hint">Responsiveness: low = steadier cursor, high = faster with less smoothing. Click sensitivity: higher = pinch registers from further apart. The dashed box on the camera view is your active area — move inside it to reach the whole screen.</p>
+        <p class="hint">Responsiveness: low = steadier cursor, high = faster with less smoothing. Click sensitivity: higher = pinch registers from further apart. The dashed box on the camera view is your active area; move inside it to reach the whole page. Browsers don't let a web page move your computer's real pointer, so this works on AIRSONA only.</p>
       </section>
 
       <section class="card" data-show="mouse">
@@ -275,7 +264,7 @@
         </div>
       </section>
 
-      <p class="foot">Shortcuts: <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> modes · <kbd>Space</kbd> compose · <kbd>Z</kbd> undo · <kbd>C</kbd> clear · <kbd>B</kbd> brush · <kbd>S</kbd> save · <kbd>R</kbd> recalibrate distance</p>
+      <p class="foot">Shortcuts: <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd> modes · <kbd>Space</kbd> compose · <kbd>Z</kbd> undo · <kbd>C</kbd> clear · <kbd>B</kbd> brush · <kbd>S</kbd> save · <kbd>R</kbd> recalibrate distance</p>
     </aside>
   </main>
 </div>
@@ -284,6 +273,6 @@
 <div id="ctxmenu" role="menu" aria-hidden="true"></div>
 <div id="toasts" aria-live="polite"></div>
 
-<script src="app.js"></script>
+<script src="app.js" defer></script>
 </body>
 </html>
